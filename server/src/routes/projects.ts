@@ -20,12 +20,19 @@ export function projectRoutes(db: Db) {
   const svc = projectService(db);
   const workspaceOperations = workspaceOperationService(db);
 
-  async function resolveCompanyIdForProjectReference(req: Request) {
+  async function resolveCompanyIdForProjectReference(req: Request): Promise<string | null> {
+    const headerId = req.header("x-paperclip-company-id");
     const companyIdQuery = req.query.companyId;
+
+    const firstQueryId = Array.isArray(companyIdQuery) ? companyIdQuery[0] : companyIdQuery;
+
     const requestedCompanyId =
-      typeof companyIdQuery === "string" && companyIdQuery.trim().length > 0
-        ? companyIdQuery.trim()
-        : null;
+      typeof firstQueryId === "string" && firstQueryId.trim().length > 0
+        ? (firstQueryId as string).trim()
+        : typeof headerId === "string" && headerId.trim().length > 0
+          ? headerId.trim()
+          : null;
+
     if (requestedCompanyId) {
       assertCompanyAccess(req, requestedCompanyId);
       return requestedCompanyId;
@@ -33,18 +40,30 @@ export function projectRoutes(db: Db) {
     if (req.actor.type === "agent" && req.actor.companyId) {
       return req.actor.companyId;
     }
+    if (req.actor.type === "board" && req.actor.companyIds?.length === 1) {
+      return req.actor.companyIds[0];
+    }
     return null;
   }
 
-  async function normalizeProjectReference(req: Request, rawId: string) {
-    if (isUuidLike(rawId)) return rawId;
+  async function normalizeProjectReference(req: Request, rawId: string): Promise<string> {
+    const raw = rawId.trim();
+    if (isUuidLike(raw)) return raw;
+
     const companyId = await resolveCompanyIdForProjectReference(req);
-    if (!companyId) return rawId;
-    const resolved = await svc.resolveByReference(companyId, rawId);
+    if (!companyId) {
+      // If we can't resolve company context, we can't resolve shortnames.
+      // We return the rawId as it might be a malformed UUID that getById will handle,
+      // or we could throw. The current behavior is to return rawId.
+      // We'll stick to that but maybe it should throw 422 like agents?
+      return raw;
+    }
+
+    const resolved = await svc.resolveByReference(companyId, raw);
     if (resolved.ambiguous) {
       throw conflict("Project shortname is ambiguous in this company. Use the project ID.");
     }
-    return resolved.project?.id ?? rawId;
+    return resolved.project?.id ?? raw;
   }
 
   router.param("id", async (req, _res, next, rawId) => {

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { loadConfig } from "../config.js";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
@@ -2040,25 +2041,44 @@ export function heartbeatService(db: Db) {
     const staleThresholdMs = opts?.staleThresholdMs ?? 0;
     const now = new Date();
 
-    // Find all runs stuck in "running" state (queued runs are legitimately waiting; resumeQueuedRuns handles them)
+    // Find all runs stuck in "running" or definitively abandoned "queued" state.
     const activeRuns = await db
       .select({
         run: heartbeatRuns,
         adapterType: agents.adapterType,
+        agentStatus: agents.status,
       })
       .from(heartbeatRuns)
       .innerJoin(agents, eq(heartbeatRuns.agentId, agents.id))
-      .where(eq(heartbeatRuns.status, "running"));
+      .where(inArray(heartbeatRuns.status, ["running", "queued"]));
 
     const reaped: string[] = [];
 
-    for (const { run, adapterType } of activeRuns) {
+    for (const { run, adapterType, agentStatus } of activeRuns) {
       if (runningProcesses.has(run.id) || activeRunExecutions.has(run.id)) continue;
 
-      // Apply staleness threshold to avoid false positives
-      if (staleThresholdMs > 0) {
-        const refTime = run.updatedAt ? new Date(run.updatedAt).getTime() : 0;
-        if (now.getTime() - refTime < staleThresholdMs) continue;
+      if (run.status === "queued") {
+        const agentUnrunnable = agentStatus === "paused" || agentStatus === "terminated" || agentStatus === "pending_approval";
+        let shouldReap = false;
+        
+        if (agentUnrunnable) {
+          shouldReap = true;
+        } else {
+           const refTime = run.updatedAt ? new Date(run.updatedAt).getTime() : 0;
+           // Provide a wider leeway for legitimately queued runs (min 2 hours)
+           const queuedStaleThreshold = Math.max(staleThresholdMs, 2 * 60 * 60 * 1000); 
+           if (now.getTime() - refTime >= queuedStaleThreshold) {
+             shouldReap = true;
+           }
+        }
+        
+        if (!shouldReap) continue;
+      } else {
+        // Apply staleness threshold to avoid false positives for 'running' runs
+        if (staleThresholdMs > 0) {
+          const refTime = run.updatedAt ? new Date(run.updatedAt).getTime() : 0;
+          if (now.getTime() - refTime < staleThresholdMs) continue;
+        }
       }
 
       const tracksLocalChild = isTrackedLocalChildProcessAdapter(adapterType);
@@ -2416,13 +2436,23 @@ export function heartbeatService(db: Db) {
       : persistedWorkspaceManagedConfig;
     const configSnapshot = buildExecutionWorkspaceConfigSnapshot(mergedConfig);
     const executionRunConfig = stripWorkspaceRuntimeFromExecutionRunConfig(mergedConfig);
+    const serverConfig = loadConfig();
+    const envWithGlobalKeys = {
+      ...((executionRunConfig as any).env || {}),
+      ...(serverConfig.llm.openaiApiKey ? { OPENAI_API_KEY: serverConfig.llm.openaiApiKey } : {}),
+      ...(serverConfig.llm.anthropicApiKey ? { ANTHROPIC_API_KEY: serverConfig.llm.anthropicApiKey } : {}),
+    };
+    const executionRunConfigWithGlobalKeys = {
+      ...executionRunConfig,
+      env: envWithGlobalKeys,
+    };
     const { config: resolvedConfig, secretKeys } = await secretsSvc.resolveAdapterConfigForRuntime(
       agent.companyId,
-      executionRunConfig,
+      executionRunConfigWithGlobalKeys,
     );
     const runtimeSkillEntries = await companySkills.listRuntimeSkillEntries(agent.companyId);
     const runtimeConfig = {
-      ...resolvedConfig,
+      ...(resolvedConfig as any),
       paperclipRuntimeSkills: runtimeSkillEntries,
     };
     const workspaceOperationRecorder = workspaceOperationsSvc.createRecorder({
@@ -3400,6 +3430,33 @@ export function heartbeatService(db: Db) {
         finishedAt: new Date(),
       });
     };
+
+    if (opts.idempotencyKey) {
+      const existing = await db
+        .select()
+        .from(agentWakeupRequests)
+        .where(
+          and(
+            eq(agentWakeupRequests.companyId, agent.companyId),
+            eq(agentWakeupRequests.agentId, agentId),
+            eq(agentWakeupRequests.idempotencyKey, opts.idempotencyKey),
+          ),
+        )
+        .orderBy(desc(agentWakeupRequests.createdAt))
+        .limit(1)
+        .then((rows) => rows[0] ?? null);
+
+      if (existing) {
+        if (existing.status === "cancelled" || existing.status === "error" || existing.status === "finished" || existing.status === "coalesced" || existing.status === "skipped") {
+          if (existing.runId) {
+            const run = await getRun(existing.runId);
+            if (run) return run;
+          }
+          return null;
+        }
+        throw conflict("Another wakeup request with the same idempotency key is already in progress");
+      }
+    }
 
     let projectId = readNonEmptyString(enrichedContextSnapshot.projectId);
     if (!projectId && issueId) {

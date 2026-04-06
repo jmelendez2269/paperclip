@@ -346,17 +346,27 @@ export function agentRoutes(db: Db) {
   }
 
   async function resolveCompanyIdForAgentReference(req: Request): Promise<string | null> {
+    const headerId = req.header("x-paperclip-company-id");
     const companyIdQuery = req.query.companyId;
+
+    const firstQueryId = Array.isArray(companyIdQuery) ? companyIdQuery[0] : companyIdQuery;
+
     const requestedCompanyId =
-      typeof companyIdQuery === "string" && companyIdQuery.trim().length > 0
-        ? companyIdQuery.trim()
-        : null;
+      typeof firstQueryId === "string" && firstQueryId.trim().length > 0
+        ? (firstQueryId as string).trim()
+        : typeof headerId === "string" && headerId.trim().length > 0
+          ? headerId.trim()
+          : null;
+
     if (requestedCompanyId) {
       assertCompanyAccess(req, requestedCompanyId);
       return requestedCompanyId;
     }
     if (req.actor.type === "agent" && req.actor.companyId) {
       return req.actor.companyId;
+    }
+    if (req.actor.type === "board" && req.actor.companyIds?.length === 1) {
+      return req.actor.companyIds[0];
     }
     return null;
   }
@@ -367,7 +377,9 @@ export function agentRoutes(db: Db) {
 
     const companyId = await resolveCompanyIdForAgentReference(req);
     if (!companyId) {
-      throw unprocessable("Agent shortname lookup requires companyId query parameter");
+      throw unprocessable(
+        "Agent shortname lookup requires company context (companyId query parameter or x-paperclip-company-id header)",
+      );
     }
 
     const resolved = await svc.resolveByReference(companyId, raw);

@@ -76,6 +76,11 @@ export interface Config {
   heartbeatSchedulerIntervalMs: number;
   companyDeletionEnabled: boolean;
   telemetryEnabled: boolean;
+  llm: {
+    provider: "openai" | "anthropic" | undefined;
+    openaiApiKey: string | undefined;
+    anthropicApiKey: string | undefined;
+  };
 }
 
 export function loadConfig(): Config {
@@ -269,5 +274,10 @@ export function loadConfig(): Config {
     heartbeatSchedulerIntervalMs: Math.max(10000, Number(process.env.HEARTBEAT_SCHEDULER_INTERVAL_MS) || 30000),
     companyDeletionEnabled,
     telemetryEnabled: fileConfig?.telemetry?.enabled ?? true,
+    llm: {
+      provider: fileConfig?.llm?.provider as "openai" | "anthropic" | undefined,
+      openaiApiKey: process.env.OPENAI_API_KEY || (fileConfig?.llm?.provider === "openai" ? fileConfig?.llm?.apiKey : undefined),
+      anthropicApiKey: process.env.ANTHROPIC_API_KEY || (fileConfig?.llm?.provider === "anthropic" ? fileConfig?.llm?.apiKey : undefined),
+    },
   };
 }
