@@ -42,6 +42,7 @@ import {
   projectService,
   routineService,
   workProductService,
+  deliverableApprovalGateService,
 } from "../services/index.js";
 import { logger } from "../middleware/logger.js";
 import { forbidden, HttpError, unauthorized } from "../errors.js";
@@ -83,6 +84,7 @@ export function issueRoutes(
   const workProductsSvc = workProductService(db);
   const documentsSvc = documentService(db);
   const routinesSvc = routineService(db);
+  const deliverableGate = deliverableApprovalGateService(db);
   const feedbackExportService = opts?.feedbackExportService;
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -1171,6 +1173,26 @@ export function issueRoutes(
     if (commentBody && reopenRequested === true && isClosed && updateFields.status === undefined) {
       updateFields.status = "todo";
     }
+    // Deliverable approval gate: when an agent transitions to done/in_review,
+    // intercept and hold at in_review if approval is required.
+    let deliverableGateResult: { approvalId: string; intercepted: true } | null = null;
+    if (
+      req.actor.type === "agent" &&
+      actor.agentId &&
+      (updateFields.status === "done" || updateFields.status === "in_review") &&
+      existing.status !== "done"
+    ) {
+      deliverableGateResult = await deliverableGate.maybeCreateGate(
+        id,
+        existing.companyId,
+        actor.agentId,
+      );
+      if (deliverableGateResult) {
+        // Hold at in_review instead of done
+        updateFields.status = "in_review";
+      }
+    }
+
     let issue;
     try {
       issue = await svc.update(id, {
@@ -1216,6 +1238,25 @@ export function issueRoutes(
       };
     }
     await routinesSvc.syncRunStatusForIssue(issue.id);
+
+    if (deliverableGateResult) {
+      await logActivity(db, {
+        companyId: issue.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        agentId: actor.agentId,
+        runId: actor.runId,
+        action: "issue.deliverable_approval_required",
+        entityType: "issue",
+        entityId: issue.id,
+        details: {
+          identifier: issue.identifier,
+          approvalId: deliverableGateResult.approvalId,
+          originalTargetStatus: "done",
+          heldAtStatus: "in_review",
+        },
+      });
+    }
 
     if (actor.runId) {
       await heartbeat.reportRunActivity(actor.runId).catch((err) =>
@@ -1546,6 +1587,12 @@ export function issueRoutes(
     const closedExecutionWorkspace = await getClosedIssueExecutionWorkspace(issue);
     if (closedExecutionWorkspace) {
       respondClosedIssueExecutionWorkspace(res, closedExecutionWorkspace);
+      return;
+    }
+
+    // Delegation guard: block checkout if parent issue has a pending deliverable approval
+    if (await deliverableGate.isParentAwaitingApproval(id)) {
+      res.status(409).json({ error: "Parent deliverable awaiting board approval" });
       return;
     }
 
@@ -2223,6 +2270,17 @@ export function issueRoutes(
     });
 
     res.json({ ok: true });
+  });
+
+  // List all deliverables (work products) across the company, filterable by reviewState
+  router.get("/companies/:companyId/deliverables", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+
+    const reviewState = req.query.reviewState as string | undefined;
+    const type = req.query.type as string | undefined;
+    const deliverables = await workProductsSvc.listForCompany(companyId, { reviewState, type });
+    res.json(deliverables);
   });
 
   return router;

@@ -5,12 +5,14 @@ import { notFound, unprocessable } from "../errors.js";
 import { redactCurrentUserText } from "../log-redaction.js";
 import { agentService } from "./agents.js";
 import { budgetService } from "./budgets.js";
+import { deliverableApprovalGateService } from "./deliverable-approval-gate.js";
 import { notifyHireApproved } from "./hire-hook.js";
 import { instanceSettingsService } from "./instance-settings.js";
 
 export function approvalService(db: Db) {
   const agentsSvc = agentService(db);
   const budgets = budgetService(db);
+  const deliverableGate = deliverableApprovalGateService(db);
   const instanceSettings = instanceSettingsService(db);
   const canResolveStatuses = new Set(["pending", "revision_requested"]);
   const resolvableStatuses = Array.from(canResolveStatuses);
@@ -165,6 +167,10 @@ export function approvalService(db: Db) {
         }
       }
 
+      if (applied && updated.type === "approve_deliverable") {
+        await deliverableGate.onApproved(updated.id);
+      }
+
       return { approval: updated, applied };
     },
 
@@ -184,6 +190,10 @@ export function approvalService(db: Db) {
         }
       }
 
+      if (applied && updated.type === "approve_deliverable") {
+        await deliverableGate.onRejected(updated.id);
+      }
+
       return { approval: updated, applied };
     },
 
@@ -194,7 +204,7 @@ export function approvalService(db: Db) {
       }
 
       const now = new Date();
-      return db
+      const updated = await db
         .update(approvals)
         .set({
           status: "revision_requested",
@@ -206,6 +216,12 @@ export function approvalService(db: Db) {
         .where(eq(approvals.id, id))
         .returning()
         .then((rows) => rows[0]);
+
+      if (updated.type === "approve_deliverable") {
+        await deliverableGate.onChangesRequested(updated.id);
+      }
+
+      return updated;
     },
 
     resubmit: async (id: string, payload?: Record<string, unknown>) => {

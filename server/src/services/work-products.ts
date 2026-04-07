@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { type SQL, and, desc, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { issueWorkProducts } from "@paperclipai/db";
 import type { IssueWorkProduct } from "@paperclipai/shared";
@@ -107,6 +107,25 @@ export function workProductService(db: Db) {
           .then((rows) => rows[0] ?? null);
       });
       return row ? toIssueWorkProduct(row) : null;
+    },
+
+    listForCompany: async (
+      companyId: string,
+      filters?: { reviewState?: string; type?: string },
+    ) => {
+      const conditions: SQL[] = [eq(issueWorkProducts.companyId, companyId)];
+      if (filters?.reviewState) {
+        conditions.push(eq(issueWorkProducts.reviewState, filters.reviewState));
+      }
+      if (filters?.type) {
+        conditions.push(eq(issueWorkProducts.type, filters.type));
+      }
+      const rows = await db
+        .select()
+        .from(issueWorkProducts)
+        .where(and(...conditions))
+        .orderBy(desc(issueWorkProducts.updatedAt));
+      return rows.map(toIssueWorkProduct);
     },
 
     remove: async (id: string) => {
