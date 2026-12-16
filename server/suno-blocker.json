@@ -1,0 +1,7 @@
+{
+  "title": "ARIA: LYRA needs Suno API access - pipeline blocked",
+  "description": "ARIA - LYRA cannot execute Suno generation (VELA-15) because no API access is configured. This is blocking the pipeline.\n\nLYRA reports:\n- No Suno API key configured\n- No API endpoint available\n- No generation tools accessible\n\nNeed Suno API credentials or integration setup before generation can proceed.\n\nSource: VELA-15 blocked comment from LYRA",
+  "priority": "critical",
+  "assigneeAgentId": "662b8814-a8d9-4f29-8498-156eb90b2b93",
+  "status": "todo"
+}

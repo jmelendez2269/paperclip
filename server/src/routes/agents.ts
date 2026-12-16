@@ -2340,6 +2340,13 @@ export function agentRoutes(db: Db) {
     }
     assertCompanyAccess(req, run.companyId);
 
+    // If log store or reference is missing, logs are not yet available.
+    if (!run.logStore || !run.logRef) {
+      res.set('x-logs-pending', 'true');
+      res.status(204).send();
+      return;
+    }
+
     const offset = Number(req.query.offset ?? 0);
     const limitBytes = Number(req.query.limitBytes ?? 256000);
     const result = await heartbeat.readLog(runId, {

@@ -324,8 +324,15 @@ async function importPluginModule(url: string): Promise<Record<string, unknown>>
     return import(/* @vite-ignore */ url);
   }
 
-  // Fetch the module source text
-  const response = await fetch(url);
+  // Fetch the module source text with a timeout (10 seconds)
+  const fetchWithTimeout = (resource: string, options?: RequestInit, timeoutMs = 10000) => {
+    return Promise.race([
+      fetch(resource, options),
+      new Promise<Response>((_, reject) => setTimeout(() => reject(new Error("Fetch timed out after 10s")), timeoutMs)),
+    ]);
+  };
+
+  const response = await fetchWithTimeout(url);
   if (!response.ok) {
     throw new Error(`Failed to fetch plugin module: ${response.status} ${response.statusText}`);
   }

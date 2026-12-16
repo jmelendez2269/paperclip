@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseOpenCodeJsonl, isOpenCodeUnknownSessionError } from "./parse.js";
+import { detectOpenCodeProviderThrottle, parseOpenCodeJsonl, isOpenCodeUnknownSessionError } from "./parse.js";
 
 describe("parseOpenCodeJsonl", () => {
   it("parses assistant text, usage, cost, and errors", () => {
@@ -46,5 +46,22 @@ describe("parseOpenCodeJsonl", () => {
     expect(isOpenCodeUnknownSessionError("Session not found: s_123", "")).toBe(true);
     expect(isOpenCodeUnknownSessionError("", "unknown session id")).toBe(true);
     expect(isOpenCodeUnknownSessionError("all good", "")).toBe(false);
+  });
+
+  it("detects provider throttle signals and provider name", () => {
+    const parsed = detectOpenCodeProviderThrottle(
+      "",
+      "Upstream error from Alibaba: Request rate increased too quickly",
+      '{"code":502,"metadata":{"error_type":"provider_unavailable"}}',
+    );
+    expect(parsed.isThrottle).toBe(true);
+    expect(parsed.provider).toBe("alibaba");
+    expect(parsed.reason?.toLowerCase()).toContain("request rate increased too quickly");
+  });
+
+  it("does not classify generic failures as throttle", () => {
+    const parsed = detectOpenCodeProviderThrottle("", "failed to parse json", "validation failed");
+    expect(parsed.isThrottle).toBe(false);
+    expect(parsed.provider).toBeNull();
   });
 });

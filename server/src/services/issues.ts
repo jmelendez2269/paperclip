@@ -64,6 +64,12 @@ function applyStatusSideEffects(
   return patch;
 }
 
+function clearExecutionLock(patch: Partial<typeof issues.$inferInsert>) {
+  patch.executionRunId = null;
+  patch.executionAgentNameKey = null;
+  patch.executionLockedAt = null;
+}
+
 export interface IssueFilters {
   status?: string;
   assigneeAgentId?: string;
@@ -1616,12 +1622,14 @@ export function issueService(db: Db) {
       }
       if (issueData.status && issueData.status !== "in_progress") {
         patch.checkoutRunId = null;
+        clearExecutionLock(patch);
       }
       if (
         (issueData.assigneeAgentId !== undefined && issueData.assigneeAgentId !== existing.assigneeAgentId) ||
         (issueData.assigneeUserId !== undefined && issueData.assigneeUserId !== existing.assigneeUserId)
       ) {
         patch.checkoutRunId = null;
+        clearExecutionLock(patch);
       }
 
       return db.transaction(async (tx) => {
@@ -1813,6 +1821,45 @@ export function issueService(db: Db) {
         }
       }
 
+      if (
+        checkoutRunId &&
+        current.assigneeAgentId === agentId &&
+        inArray(current.status, expectedStatuses) &&
+        current.executionRunId &&
+        current.executionRunId !== checkoutRunId
+      ) {
+        const executionRun = await db
+          .select({ status: heartbeatRuns.status })
+          .from(heartbeatRuns)
+          .where(eq(heartbeatRuns.id, current.executionRunId))
+          .then((rows) => rows[0] ?? null);
+        const executionRunIsActive = executionRun ? ACTIVE_RUN_STATUSES.includes(executionRun.status) : false;
+
+        if (!executionRunIsActive) {
+          const recovered = await db
+            .update(issues)
+            .set({
+              checkoutRunId,
+              executionRunId: checkoutRunId,
+              updatedAt: new Date(),
+            })
+            .where(
+              and(
+                eq(issues.id, id),
+                eq(issues.assigneeAgentId, agentId),
+                inArray(issues.status, expectedStatuses),
+                eq(issues.executionRunId, current.executionRunId),
+              ),
+            )
+            .returning()
+            .then((rows) => rows[0] ?? null);
+          if (recovered) {
+            const [enriched] = await withIssueLabels(db, [recovered]);
+            return enriched;
+          }
+        }
+      }
+
       // If this run already owns it and it's in_progress, return it (no self-409)
       if (
         current.assigneeAgentId === agentId &&
@@ -1896,7 +1943,12 @@ export function issueService(db: Db) {
         .then((rows) => rows[0] ?? null);
 
       if (!existing) return null;
-      if (actorAgentId && existing.assigneeAgentId && existing.assigneeAgentId !== actorAgentId) {
+      const actorOwnsExecutionLock =
+        Boolean(actorAgentId) &&
+        Boolean(actorRunId) &&
+        existing.status === "in_progress" &&
+        existing.executionRunId === actorRunId;
+      if (actorAgentId && existing.assigneeAgentId && existing.assigneeAgentId !== actorAgentId && !actorOwnsExecutionLock) {
         throw conflict("Only assignee can release issue");
       }
       if (
@@ -1920,6 +1972,9 @@ export function issueService(db: Db) {
           status: "todo",
           assigneeAgentId: null,
           checkoutRunId: null,
+          executionRunId: null,
+          executionAgentNameKey: null,
+          executionLockedAt: null,
           updatedAt: new Date(),
         })
         .where(eq(issues.id, id))

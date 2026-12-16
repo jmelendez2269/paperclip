@@ -146,6 +146,10 @@ export function useLiveRunTranscripts({
       try {
         const result = await heartbeatsApi.log(run.id, offset, LOG_READ_LIMIT_BYTES);
         if (cancelled) return;
+        if (!result) {
+          // No log content available yet (204 No Content). Will retry on next poll.
+          return;
+        }
 
         appendChunks(run.id, parsePersistedLogContent(run.id, result.content, pendingLogRowsByRunRef.current));
 

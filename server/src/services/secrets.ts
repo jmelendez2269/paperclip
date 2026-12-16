@@ -110,6 +110,24 @@ export function secretService(db: Db) {
         throw unprocessable(`Invalid environment binding for key: ${key}`);
       }
 
+      // Support shorthand string secret reference syntax: "$secret:<name>" or "$secret:<name>@<version>"
+      if (typeof parsed.data === "string") {
+        const str = parsed.data as string;
+        const m = str.match(/^\$secret:([A-Za-z0-9_\-.]+)(?:@([0-9]+))?$/);
+        if (m) {
+          const name = m[1];
+          const ver = m[2] ? Number(m[2]) : "latest";
+          const secret = await getByName(companyId, name);
+          if (!secret) throw notFound("Secret not found");
+          normalized[key] = {
+            type: "secret_ref",
+            secretId: secret.id,
+            version: ver,
+          };
+          continue;
+        }
+      }
+
       const binding = canonicalizeBinding(parsed.data as EnvBinding);
       if (binding.type === "plain") {
         if (opts?.strictMode && isSensitiveEnvKey(key) && binding.value.trim().length > 0) {
@@ -323,6 +341,21 @@ export function secretService(db: Db) {
         if (!parsed.success) {
           throw unprocessable(`Invalid environment binding for key: ${key}`);
         }
+        // Support "$secret:name[@ver]" shorthand in inline strings
+        if (typeof parsed.data === "string") {
+          const str = parsed.data as string;
+          const m = str.match(/^\$secret:([A-Za-z0-9_\-.]+)(?:@([0-9]+))?$/);
+          if (m) {
+            const name = m[1];
+            const ver = m[2] ? Number(m[2]) : "latest";
+            const secret = await getByName(companyId, name);
+            if (!secret) throw notFound("Secret not found");
+            resolved[key] = await resolveSecretValue(companyId, secret.id, ver);
+            secretKeys.add(key);
+            continue;
+          }
+        }
+
         const binding = canonicalizeBinding(parsed.data as EnvBinding);
         if (binding.type === "plain") {
           resolved[key] = binding.value;
@@ -354,6 +387,21 @@ export function secretService(db: Db) {
         if (!parsed.success) {
           throw unprocessable(`Invalid environment binding for key: ${key}`);
         }
+        // Support shorthand "$secret:name[@ver]" in persisted configs
+        if (typeof parsed.data === "string") {
+          const str = parsed.data as string;
+          const m = str.match(/^\$secret:([A-Za-z0-9_\-.]+)(?:@([0-9]+))?$/);
+          if (m) {
+            const name = m[1];
+            const ver = m[2] ? Number(m[2]) : "latest";
+            const secret = await getByName(companyId, name);
+            if (!secret) throw notFound("Secret not found");
+            env[key] = await resolveSecretValue(companyId, secret.id, ver);
+            secretKeys.add(key);
+            continue;
+          }
+        }
+
         const binding = canonicalizeBinding(parsed.data as EnvBinding);
         if (binding.type === "plain") {
           env[key] = binding.value;

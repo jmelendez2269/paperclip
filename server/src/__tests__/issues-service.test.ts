@@ -8,6 +8,7 @@ import {
   companies,
   createDb,
   executionWorkspaces,
+  heartbeatRuns,
   instanceSettings,
   issueComments,
   issueInboxArchives,
@@ -1086,5 +1087,165 @@ describeEmbeddedPostgres("issueService blockers and dependency wake readiness", 
       assigneeAgentId,
       childIssueIds: [childA, childB],
     });
+  });
+});
+
+describeEmbeddedPostgres("issueService execution-lock handoff", () => {
+  let db!: ReturnType<typeof createDb>;
+  let svc!: ReturnType<typeof issueService>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-issues-lock-handoff-");
+    db = createDb(tempDb.connectionString);
+    svc = issueService(db);
+  }, 20_000);
+
+  afterEach(async () => {
+    await db.delete(issueComments);
+    await db.delete(issueRelations);
+    await db.delete(issueInboxArchives);
+    await db.delete(activityLog);
+    await db.delete(issues);
+    await db.delete(heartbeatRuns);
+    await db.delete(executionWorkspaces);
+    await db.delete(projectWorkspaces);
+    await db.delete(projects);
+    await db.delete(agents);
+    await db.delete(instanceSettings);
+    await db.delete(companies);
+  });
+
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  it("clears checkout and execution lock fields when assignee changes", async () => {
+    const companyId = randomUUID();
+    const previousAssigneeId = randomUUID();
+    const nextAssigneeId = randomUUID();
+    const previousRunId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await db.insert(agents).values([
+      {
+        id: previousAssigneeId,
+        companyId,
+        name: "PreviousAssignee",
+        role: "engineer",
+        status: "active",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      },
+      {
+        id: nextAssigneeId,
+        companyId,
+        name: "NextAssignee",
+        role: "engineer",
+        status: "active",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      },
+    ]);
+    await db.insert(heartbeatRuns).values({
+      id: previousRunId,
+      companyId,
+      agentId: previousAssigneeId,
+      invocationSource: "on_demand",
+      status: "running",
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Execution lock handoff test",
+      status: "in_progress",
+      priority: "high",
+      assigneeAgentId: previousAssigneeId,
+      checkoutRunId: previousRunId,
+      executionRunId: previousRunId,
+      executionLockedAt: new Date(),
+    });
+
+    const updated = await svc.update(issueId, { assigneeAgentId: nextAssigneeId, assigneeUserId: null });
+    expect(updated).toBeTruthy();
+    expect(updated?.assigneeAgentId).toBe(nextAssigneeId);
+    expect(updated?.checkoutRunId).toBeNull();
+    expect(updated?.executionRunId).toBeNull();
+    expect(updated?.executionLockedAt).toBeNull();
+  });
+
+  it("allows lock-owning run to release when assignee has diverged", async () => {
+    const companyId = randomUUID();
+    const lockOwnerAgentId = randomUUID();
+    const currentAssigneeId = randomUUID();
+    const lockRunId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await db.insert(agents).values([
+      {
+        id: lockOwnerAgentId,
+        companyId,
+        name: "LockOwner",
+        role: "engineer",
+        status: "active",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      },
+      {
+        id: currentAssigneeId,
+        companyId,
+        name: "CurrentAssignee",
+        role: "engineer",
+        status: "active",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      },
+    ]);
+    await db.insert(heartbeatRuns).values({
+      id: lockRunId,
+      companyId,
+      agentId: lockOwnerAgentId,
+      invocationSource: "on_demand",
+      status: "running",
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Release authorization handoff test",
+      status: "in_progress",
+      priority: "high",
+      assigneeAgentId: currentAssigneeId,
+      checkoutRunId: null,
+      executionRunId: lockRunId,
+      executionLockedAt: new Date(),
+    });
+
+    const released = await svc.release(issueId, lockOwnerAgentId, lockRunId);
+    expect(released).toBeTruthy();
+    expect(released?.status).toBe("todo");
+    expect(released?.assigneeAgentId).toBeNull();
+    expect(released?.checkoutRunId).toBeNull();
+    expect(released?.executionRunId).toBeNull();
+    expect(released?.executionLockedAt).toBeNull();
   });
 });

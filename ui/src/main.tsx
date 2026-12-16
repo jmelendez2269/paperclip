@@ -24,6 +24,24 @@ initPluginBridge(React, ReactDOM);
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
+    if (import.meta.env.DEV) {
+      void navigator.serviceWorker.getRegistrations().then((registrations) => {
+        return Promise.all(registrations.map((registration) => registration.unregister()));
+      });
+
+      if ("caches" in window) {
+        void caches.keys().then((keys) => {
+          return Promise.all(
+            keys
+              .filter((key) => key.startsWith("paperclip-"))
+              .map((key) => caches.delete(key)),
+          );
+        });
+      }
+
+      return;
+    }
+
     navigator.serviceWorker.register("/sw.js");
   });
 }

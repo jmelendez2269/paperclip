@@ -15,6 +15,7 @@ import {
   inspectMigrations,
   applyPendingMigrations,
   createEmbeddedPostgresLogBuffer,
+  normalizeEmbeddedPostgresConfigForPlatform,
   reconcilePendingMigrationHistory,
   formatDatabaseBackupResult,
   runDatabaseBackup,
@@ -319,6 +320,13 @@ export async function startServer(): Promise<StartedServer> {
     }
   
     const clusterVersionFile = resolve(dataDir, "PG_VERSION");
+      const normalizedEmbeddedConfig = normalizeEmbeddedPostgresConfigForPlatform(dataDir);
+      if (normalizedEmbeddedConfig.updated) {
+        logger.warn(
+          { configPath: normalizedEmbeddedConfig.configPath },
+          "Normalized embedded PostgreSQL config for the current platform",
+        );
+      }
     const clusterAlreadyInitialized = existsSync(clusterVersionFile);
     const postmasterPidFile = resolve(dataDir, "postmaster.pid");
     const isPidRunning = (pid: number): boolean => {

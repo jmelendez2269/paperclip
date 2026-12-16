@@ -97,3 +97,52 @@ export function isOpenCodeUnknownSessionError(stdout: string, stderr: string): b
     haystack,
   );
 }
+
+const THROTTLE_PATTERNS = [
+  /request\s+rate\s+increased\s+too\s+quickly/i,
+  /\bprovider_unavailable\b/i,
+  /\brate\s*limit(?:ed|ing)?\b/i,
+  /\btoo\s+many\s+requests\b/i,
+  /\bstatus\s*[:=]?\s*429\b/i,
+  /\bhttp\s*429\b/i,
+  /\bthrottl(?:e|ed|ing)\b/i,
+];
+
+function inferThrottleProvider(text: string): string | null {
+  if (/\balibaba\b/i.test(text)) return "alibaba";
+  if (/\bdashscope\b/i.test(text)) return "dashscope";
+  const fromProvider = text.match(/\bfrom\s+([a-z0-9._-]{2,})\b/i)?.[1];
+  if (fromProvider) return fromProvider.toLowerCase();
+  return null;
+}
+
+export function detectOpenCodeProviderThrottle(
+  stdout: string,
+  stderr: string,
+  parsedError: string | null | undefined,
+): { isThrottle: boolean; provider: string | null; reason: string | null } {
+  const chunks = [parsedError ?? "", stdout, stderr]
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const haystack = chunks.join("\n");
+  if (!haystack) {
+    return { isThrottle: false, provider: null, reason: null };
+  }
+
+  const matched = THROTTLE_PATTERNS.find((pattern) => pattern.test(haystack));
+  if (!matched) {
+    return { isThrottle: false, provider: null, reason: null };
+  }
+
+  const reason =
+    haystack
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => matched.test(line)) ?? "provider_throttle_detected";
+
+  return {
+    isThrottle: true,
+    provider: inferThrottleProvider(haystack),
+    reason,
+  };
+}
